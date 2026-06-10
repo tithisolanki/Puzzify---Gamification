@@ -106,7 +106,10 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
 
     // Use the provided seed for multiplayer sync, or generate a random one
     const gameSeed = initialSeed ?? Math.floor(Math.random() * 100000);
-    setImageUrl(`https://picsum.photos/seed/${gameSeed}/800/800`);
+    // Use local images from public/images folder
+    const images = ['/images/puzzle1.jpg', '/images/puzzle2.jpg', '/images/puzzle3.avif'];
+    const imageIndex = gameSeed % images.length;
+    setImageUrl(images[imageIndex]);
 
     const initialTiles: TileData[] = [];
     for (let i = 0; i < size; i++) {
