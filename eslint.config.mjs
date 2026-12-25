@@ -12,9 +12,9 @@ const eslintConfig = defineConfig([
     rules: { "@typescript-eslint/no-require-imports": "off" },
   },
   {
-    // Images here are user data URLs (profile photos, live camera frames),
-    // which next/image cannot optimize, so a plain <img> is the right tool.
-    files: ["src/app/page.tsx"],
+    // The UI's images are mostly user data URLs (profile photos, live camera
+    // frames), which next/image cannot optimize, so a plain <img> is used.
+    files: ["src/app/**/*.tsx", "src/components/**/*.tsx"],
     rules: { "@next/next/no-img-element": "off" },
   },
   // Override default ignores of eslint-config-next.
