@@ -37,6 +37,7 @@ export function GameBoard({ tiles, onTileClick, colorBlindMode, imageUrl, gridCo
             isSelected={selectedId === tile.id}
             isMatched={tile.isMatched}
             isError={tile.isError}
+            isHint={tile.isHint}
             onClick={() => onTileClick(tile.id)}
             colorBlindMode={colorBlindMode}
           />

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 
 export type MatchHistoryEntry = {
   id: string;
@@ -51,129 +51,131 @@ const DEFAULT_PROFILE: ProfileData = {
   matchHistory: [],
 };
 
+const STORAGE_KEY = "puzzify_profile";
+
 export function useProfile() {
   const [profile, setProfile] = useState<ProfileData>(DEFAULT_PROFILE);
   const [isLoaded, setIsLoaded] = useState(false);
+  // Always holds the latest profile, so checks like "do I have this item?" are correct
+  // immediately, even before React re-renders (e.g. on a fast double-click).
+  const profileRef = useRef<ProfileData>(DEFAULT_PROFILE);
+
+  const commit = useCallback((next: ProfileData) => {
+    profileRef.current = next;
+    setProfile(next);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Storage full or blocked (e.g. private mode); keep playing with in-memory state.
+    }
+  }, []);
 
   useEffect(() => {
-    const saved = localStorage.getItem("puzzify_profile");
+    const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       try {
-        setProfile({ ...DEFAULT_PROFILE, ...JSON.parse(saved) });
-      } catch (e) {
+        const parsed = JSON.parse(saved);
+        const loaded: ProfileData = {
+          ...DEFAULT_PROFILE,
+          ...parsed,
+          inventory: { ...DEFAULT_PROFILE.inventory, ...(parsed?.inventory || {}) },
+        };
+        profileRef.current = loaded;
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setProfile(loaded);
+      } catch {
         console.error("Failed to parse profile data");
       }
     }
     setIsLoaded(true);
   }, []);
 
-  const updateProfile = (updates: Partial<ProfileData>) => {
-    setProfile((prev) => {
-      const next = { ...prev, ...updates };
-      localStorage.setItem("puzzify_profile", JSON.stringify(next));
-      return next;
-    });
-  };
+  const updateProfile = useCallback((updates: Partial<ProfileData>) => {
+    commit({ ...profileRef.current, ...updates });
+  }, [commit]);
 
-  const addCoins = (amount: number) => {
-    updateProfile({ coins: profile.coins + amount });
-  };
+  const addCoins = useCallback((amount: number) => {
+    const prev = profileRef.current;
+    commit({ ...prev, coins: Math.max(0, prev.coins + amount) });
+  }, [commit]);
 
-  const updateInventory = (updates: Partial<ProfileData["inventory"]>) => {
-    setProfile((prev) => {
-      const next: ProfileData = {
-        ...prev,
-        inventory: {
-          ...prev.inventory,
-          ...updates,
-        },
-      };
-      localStorage.setItem("puzzify_profile", JSON.stringify(next));
-      return next;
-    });
-  };
+  // Returns false (and changes nothing) if there are not enough coins.
+  const spendCoins = useCallback((amount: number): boolean => {
+    const prev = profileRef.current;
+    if (prev.coins < amount) return false;
+    commit({ ...prev, coins: prev.coins - amount });
+    return true;
+  }, [commit]);
 
-  const addPowerup = (type: keyof ProfileData["inventory"], amount: number = 1) => {
-    setProfile((prev) => {
-      const next: ProfileData = {
-        ...prev,
-        inventory: {
-          ...prev.inventory,
-          [type]: Math.max(0, prev.inventory[type] + amount),
-        },
-      };
-      localStorage.setItem("puzzify_profile", JSON.stringify(next));
-      return next;
-    });
-  };
+  const updateInventory = useCallback((updates: Partial<ProfileData["inventory"]>) => {
+    const prev = profileRef.current;
+    commit({ ...prev, inventory: { ...prev.inventory, ...updates } });
+  }, [commit]);
 
-  const usePowerup = (type: keyof ProfileData["inventory"]) => {
-    let consumed = false;
-    setProfile((prev) => {
-      if (prev.inventory[type] <= 0) {
-        return prev;
-      }
-      consumed = true;
-      const next: ProfileData = {
-        ...prev,
-        inventory: {
-          ...prev.inventory,
-          [type]: prev.inventory[type] - 1,
-        },
-      };
-      localStorage.setItem("puzzify_profile", JSON.stringify(next));
-      return next;
+  const addPowerup = useCallback((type: keyof ProfileData["inventory"], amount: number = 1) => {
+    const prev = profileRef.current;
+    commit({
+      ...prev,
+      inventory: { ...prev.inventory, [type]: Math.max(0, prev.inventory[type] + amount) },
     });
-    return consumed;
-  };
+  }, [commit]);
+
+  // Returns true only if one was actually available and has now been used.
+  const consumePowerup = useCallback((type: keyof ProfileData["inventory"]): boolean => {
+    const prev = profileRef.current;
+    if (prev.inventory[type] <= 0) return false;
+    commit({
+      ...prev,
+      inventory: { ...prev.inventory, [type]: prev.inventory[type] - 1 },
+    });
+    return true;
+  }, [commit]);
 
   const canSpin = () => {
     return Date.now() - profile.lastSpinTimestamp >= 24 * 60 * 60 * 1000;
   };
 
-  const markSpinNow = () => {
+  const markSpinNow = useCallback(() => {
     updateProfile({ lastSpinTimestamp: Date.now() });
-  };
+  }, [updateProfile]);
 
-  const recordGame = (
+  const recordGame = useCallback((
     level: "Easy" | "Medium" | "Hard",
     score: number,
     isWin: boolean,
     mode: MatchHistoryEntry["mode"] = "solo"
   ) => {
-    setProfile((prev) => {
-      const key = `bestScore${level}` as keyof ProfileData;
-      const currentBest = prev[key] as number;
-      const newBest = (currentBest === 0 || score > currentBest) ? score : currentBest;
-      const next: ProfileData = {
-        ...prev,
-        [key]: newBest,
-        totalGames: prev.totalGames + 1,
-        totalWins: prev.totalWins + (isWin ? 1 : 0),
-        matchHistory: [
-          {
-            id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            timestamp: Date.now(),
-            level,
-            mode,
-            score,
-            isWin,
-          },
-          ...prev.matchHistory,
-        ].slice(0, 10),
-      };
-      localStorage.setItem("puzzify_profile", JSON.stringify(next));
-      return next;
+    const prev = profileRef.current;
+    const key = `bestScore${level}` as "bestScoreEasy" | "bestScoreMedium" | "bestScoreHard";
+    // Only wins count toward best score.
+    const newBest = isWin && score > prev[key] ? score : prev[key];
+    commit({
+      ...prev,
+      [key]: newBest,
+      totalGames: prev.totalGames + 1,
+      totalWins: prev.totalWins + (isWin ? 1 : 0),
+      matchHistory: [
+        {
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          timestamp: Date.now(),
+          level,
+          mode,
+          score,
+          isWin,
+        },
+        ...prev.matchHistory,
+      ].slice(0, 10),
     });
-  };
+  }, [commit]);
 
   return {
     profile,
     updateProfile,
     addCoins,
+    spendCoins,
     updateInventory,
     addPowerup,
-    usePowerup,
+    consumePowerup,
     canSpin,
     markSpinNow,
     recordGame,

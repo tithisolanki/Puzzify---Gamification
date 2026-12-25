@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { io, Socket } from "socket.io-client";
-import { LevelType } from "./useGameLogic";
+import type { LevelType, TileData } from "./useGameLogic";
 
 export type InterferenceType = "blur" | "shake" | "delay" | "glitch";
 export type GameMode = "normal" | "fog" | "solver_saboteur";
@@ -35,12 +35,35 @@ export type SabotagePayload = {
   } | null;
 };
 
+export type PlayerProfile = {
+  gamerName: string;
+  photoDataUrl?: string;
+};
+
+// Incoming in-game events the page can subscribe to.
+export type GameEventMap = {
+  sabotage: SabotagePayload;
+  powerup: PowerupPayload;
+  interference: InterferencePayload;
+};
+type GameEventName = keyof GameEventMap;
+type GameEventHandler<K extends GameEventName> = (payload: GameEventMap[K]) => void;
+
 export type RoomSettings = {
   difficulty: LevelType;
   timeLimit: number; // -1 for default, 0 for unlimited, or specific seconds
   mode: GameMode;
   liveCaptureEnabled: boolean;
 };
+
+// Where the Socket.IO server lives. Set NEXT_PUBLIC_SOCKET_URL when hosting
+// (e.g. https://puzzify-server.onrender.com). Locally it falls back to port 3001
+// on the same host, using https if the page itself is on https.
+function getSocketUrl() {
+  const configured = process.env.NEXT_PUBLIC_SOCKET_URL;
+  if (configured) return configured;
+  return `${window.location.protocol}//${window.location.hostname}:3001`;
+}
 
 export function useMultiplayer() {
   const [socket, setSocket] = useState<Socket | null>(null);
@@ -62,10 +85,17 @@ export function useMultiplayer() {
   const [activeInterference, setActiveInterference] = useState<InterferencePayload | null>(null);
   const [activeSabotage, setActiveSabotage] = useState<SabotagePayload | null>(null);
   const [activePowerupAction, setActivePowerupAction] = useState<PowerupPayload | null>(null);
-  const [opponentProfile, setOpponentProfile] = useState<{ gamerName: string; photoDataUrl?: string } | null>(null);
-  const [opponentTileSnapshot, setOpponentTileSnapshot] = useState<any[] | null>(null);
+  const [opponentProfile, setOpponentProfile] = useState<PlayerProfile | null>(null);
+  const [opponentTileSnapshot, setOpponentTileSnapshot] = useState<TileData[] | null>(null);
+  const listenersRef = useRef<{ [K in GameEventName]: Set<GameEventHandler<K>> }>({
+    sabotage: new Set(),
+    powerup: new Set(),
+    interference: new Set(),
+  });
   const [opponentFrameDataUrl, setOpponentFrameDataUrl] = useState<string | null>(null);
   const [opponentWon, setOpponentWon] = useState(false);
+  const [opponentLeft, setOpponentLeft] = useState(false);
+  const [opponentLost, setOpponentLost] = useState(false);
 
   // Private Room State
   const [roomCode, setRoomCode] = useState<string | null>(null);
@@ -80,8 +110,8 @@ export function useMultiplayer() {
   const [joinError, setJoinError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Connect to the local Socket.IO server
-    const newSocket = io(`http://${window.location.hostname}:3001`);
+    const newSocket = io(getSocketUrl());
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSocket(newSocket);
 
     return () => {
@@ -105,9 +135,16 @@ export function useMultiplayer() {
       mode?: GameMode;
       roles?: Record<string, PlayerRole>;
       liveCaptureEnabled?: boolean;
-      opponentProfile?: { gamerName: string; photoDataUrl?: string };
+      opponentProfile?: PlayerProfile;
     }) => {
       setIsWaiting(false);
+      // Fresh match: clear results left over from a previous round or lobby.
+      setOpponentWon(false);
+      setOpponentLeft(false);
+      setOpponentLost(false);
+      setOpponentProgress(0);
+      setOpponentMatchedIndices([]);
+      setOpponentStatus("Opponent is solving...");
       setRoom(data.room);
       setSeed(data.seed);
       setActualLevel(data.level);
@@ -139,7 +176,7 @@ export function useMultiplayer() {
       setOpponentProfile(null);
     });
 
-    socket.on("room_joined_success", (data: { code: string; settings: RoomSettings; hostProfile?: any }) => {
+    socket.on("room_joined_success", (data: { code: string; settings: RoomSettings; hostProfile?: PlayerProfile | null }) => {
       setRoomCode(data.code);
       setRoomSettings(data.settings);
       setActiveMode(data.settings.mode);
@@ -157,7 +194,7 @@ export function useMultiplayer() {
       setRoomCode(null);
     });
 
-    socket.on("guest_joined", (data?: { guestProfile?: any }) => {
+    socket.on("guest_joined", (data?: { guestProfile?: PlayerProfile | null }) => {
       setOpponentJoined(true);
       if (data?.guestProfile) {
         setOpponentProfile(data.guestProfile);
@@ -176,7 +213,7 @@ export function useMultiplayer() {
     });
 
     // --- IN GAME ---
-    socket.on("opponent_progress", (data: { progress: number; matchedIndices: number[]; status?: string; tileSnapshot?: any[] | null }) => {
+    socket.on("opponent_progress", (data: { progress: number; matchedIndices: number[]; status?: string; tileSnapshot?: TileData[] | null }) => {
       setOpponentProgress(data.progress);
       setOpponentMatchedIndices(data.matchedIndices || []);
       setOpponentStatus(data.status || "Opponent is solving...");
@@ -185,17 +222,20 @@ export function useMultiplayer() {
 
     socket.on("receive_interference", (payload: InterferencePayload) => {
       setActiveInterference(payload);
+      listenersRef.current.interference.forEach((h) => h(payload));
       // Automatically clear interference based on payload.
       setTimeout(() => setActiveInterference(null), payload.durationMs || 2500);
     });
 
     socket.on("receive_sabotage_action", (payload: SabotagePayload) => {
       setActiveSabotage(payload);
+      listenersRef.current.sabotage.forEach((h) => h(payload));
       setTimeout(() => setActiveSabotage(null), payload.payload?.durationMs || 3000);
     });
 
     socket.on("receive_powerup_action", (payload: PowerupPayload) => {
       setActivePowerupAction(payload);
+      listenersRef.current.powerup.forEach((h) => h(payload));
       setTimeout(() => setActivePowerupAction(null), payload.payload?.durationMs || 3000);
     });
 
@@ -205,6 +245,15 @@ export function useMultiplayer() {
 
     socket.on("opponent_won", () => {
       setOpponentWon(true);
+    });
+
+    socket.on("opponent_lost", () => {
+      setOpponentLost(true);
+    });
+
+    socket.on("opponent_left", () => {
+      setOpponentLeft(true);
+      setOpponentStatus("Opponent disconnected");
     });
 
     return () => {
@@ -222,6 +271,8 @@ export function useMultiplayer() {
       socket.off("receive_powerup_action");
       socket.off("receive_video_frame");
       socket.off("opponent_won");
+      socket.off("opponent_left");
+      socket.off("opponent_lost");
     };
   }, [socket]);
 
@@ -244,27 +295,36 @@ export function useMultiplayer() {
     setOpponentTileSnapshot(null);
     setOpponentFrameDataUrl(null);
     setOpponentWon(false);
+    setOpponentLeft(false);
+    setOpponentLost(false);
     setRoomCode(null);
     setIsHost(false);
     setOpponentJoined(false);
     setJoinError(null);
   };
 
-  const joinMatchmaking = useCallback((level: LevelType | "Random", profile?: any) => {
+  const joinMatchmaking = useCallback((level: LevelType | "Random", profile?: PlayerProfile) => {
     if (socket) {
       resetState();
       socket.emit("join_matchmaking", { level, profile });
     }
   }, [socket]);
 
-  const createPrivateRoom = useCallback((profile?: any) => {
+  const leaveMatchmaking = useCallback(() => {
+    if (socket) {
+      socket.emit("leave_matchmaking");
+      setIsWaiting(false);
+    }
+  }, [socket]);
+
+  const createPrivateRoom = useCallback((profile?: PlayerProfile) => {
     if (socket) {
       resetState();
       socket.emit("create_private_room", { profile });
     }
   }, [socket]);
 
-  const joinPrivateRoom = useCallback((code: string, profile?: any) => {
+  const joinPrivateRoom = useCallback((code: string, profile?: PlayerProfile) => {
     if (socket) {
       resetState();
       socket.emit("join_private_room", { code: code.toUpperCase(), profile });
@@ -284,7 +344,7 @@ export function useMultiplayer() {
   }, [socket, roomCode, isHost, opponentJoined]);
 
   // In-Game Actions
-  const sendProgress = useCallback((progress: number, matchedIndices: number[], status?: string, tileSnapshot?: any[] | null) => {
+  const sendProgress = useCallback((progress: number, matchedIndices: number[], status?: string, tileSnapshot?: TileData[] | null) => {
     if (socket && room) {
       socket.emit("progress_update", { room, progress, matchedIndices, status, tileSnapshot });
     }
@@ -320,6 +380,21 @@ export function useMultiplayer() {
     }
   }, [socket, room]);
 
+  // Run `handler` each time an in-game event of this kind arrives. Returns an unsubscribe function.
+  const subscribe = useCallback(<K extends GameEventName>(name: K, handler: GameEventHandler<K>) => {
+    const set = listenersRef.current[name] as Set<GameEventHandler<K>>;
+    set.add(handler);
+    return () => {
+      set.delete(handler);
+    };
+  }, []);
+
+  const notifyLoss = useCallback(() => {
+    if (socket && room) {
+      socket.emit("game_lost", { room });
+    }
+  }, [socket, room]);
+
   return {
     // Connection state
     isWaiting,
@@ -349,9 +424,12 @@ export function useMultiplayer() {
     opponentTileSnapshot,
     opponentFrameDataUrl,
     opponentWon,
+    opponentLeft,
+    opponentLost,
 
     // Methods
     joinMatchmaking,
+    leaveMatchmaking,
     createPrivateRoom,
     joinPrivateRoom,
     updateRoomSettings,
@@ -361,6 +439,8 @@ export function useMultiplayer() {
     sendSabotageAction,
     sendPowerupAction,
     sendVideoFrame,
-    notifyWin
+    notifyWin,
+    notifyLoss,
+    subscribe
   };
 }

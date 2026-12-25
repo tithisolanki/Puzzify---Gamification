@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Puzzify
 
-## Getting Started
+A competitive multiplayer tile-swap puzzle game. Solo play, public matchmaking, private rooms,
+three modes (Normal, Fog-of-War, Solver vs Saboteur), powerups, a daily spin and a shop.
 
-First, run the development server:
+It is two programs:
+
+| Part | What | Where it runs |
+|---|---|---|
+| Frontend | Next.js app (`src/`) | `npm run dev` / `npm start`, port 3000 |
+| Game server | Socket.IO server (`server.js`) for multiplayer | `npm run server`, port 3001 |
+
+Solo play only needs the frontend. Multiplayer needs both.
+
+## Run locally
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+npm run server   # terminal 1: game server on :3001
+npm run dev      # terminal 2: app on http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+To play from a phone on the same Wi-Fi, open `http://<your-LAN-IP>:3000` and start the dev
+server with `DEV_ORIGINS=<your-LAN-IP> npm run dev`. The camera feature only works on
+`localhost` or over HTTPS (a browser rule).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Deploy
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Vercel cannot run `server.js` (it needs a long-running process), so host the two parts separately:
 
-## Learn More
+1. **Game server** on Render, Railway or Fly.io:
+   - Start command: `npm install && npm run server` (Render: build `npm install`, start `npm run server`)
+   - Env: `CLIENT_ORIGIN=https://<your-frontend-domain>`
+   - The host sets `PORT`. Check `https://<server-domain>/health` returns `{"ok":true}`.
+2. **Frontend** on Vercel (or Netlify):
+   - Env: `NEXT_PUBLIC_SOCKET_URL=https://<your-server-domain>`
+   - Redeploy after changing it (it is baked in at build time).
 
-To learn more about Next.js, take a look at the following resources:
+See `.env.example` for every setting.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Notes:
+- Matches and rooms live in the server's memory: a restart (or a free tier going to sleep) ends them.
+- Coins, powerups and scores are stored in the browser's `localStorage`, so players can edit them.
+  Fine for a demo; a real game would keep them on the server.

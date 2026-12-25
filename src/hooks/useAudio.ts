@@ -8,7 +8,9 @@ export function useAudio(enabled: boolean) {
   const getAudioContext = () => {
     if (typeof window === "undefined") return null;
     if (!audioCtxRef.current) {
-      audioCtxRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+      const AudioCtor = window.AudioContext
+        || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      audioCtxRef.current = new AudioCtor();
     }
     // Resume context if suspended (browser autoplay policy)
     if (audioCtxRef.current.state === "suspended") {
