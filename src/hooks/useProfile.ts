@@ -21,6 +21,7 @@ export type ProfileData = {
   totalWins: number;
   colorBlindMode: boolean;
   audioEnabled: boolean;
+  musicEnabled: boolean;
   coins: number;
   inventory: {
     shield: number;
@@ -41,6 +42,7 @@ const DEFAULT_PROFILE: ProfileData = {
   totalWins: 0,
   colorBlindMode: false,
   audioEnabled: true,
+  musicEnabled: true,
   coins: 100, // starting coins
   inventory: {
     shield: 1,

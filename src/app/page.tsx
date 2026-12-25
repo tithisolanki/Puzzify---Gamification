@@ -9,7 +9,8 @@ import { LevelType, TileData, useGameLogic } from "@/hooks/useGameLogic";
 import { useProfile } from "@/hooks/useProfile";
 import { GameMode, useMultiplayer } from "@/hooks/useMultiplayer";
 import { useAudio } from "@/hooks/useAudio";
-import { Settings, ShoppingCart, User, Crown, Activity, EyeOff, Volume2, Target, Lightbulb, Users, ShieldAlert, Zap, Pause, ArrowLeft, BookOpen, Map, Hash, DoorOpen, Globe, Camera, CameraOff, Shield, Snowflake, Wand2, Gift, Gamepad2 } from "lucide-react";
+import { useBackgroundMusic } from "@/hooks/useBackgroundMusic";
+import { Settings, ShoppingCart, User, Crown, Activity, EyeOff, Volume2, Music, Target, Lightbulb, Users, ShieldAlert, Zap, Pause, ArrowLeft, BookOpen, Map, Hash, DoorOpen, Globe, Camera, CameraOff, Shield, Snowflake, Wand2, Gift, Gamepad2 } from "lucide-react";
 import { SpinWheel, type WheelSegment } from "@/components/SpinWheel";
 
 // Coins paid for a win (doubled in multiplayer).
@@ -73,6 +74,8 @@ export default function Home() {
 
   const { profile, updateProfile, recordGame, isLoaded, addCoins, spendCoins, addPowerup, consumePowerup, canSpin, markSpinNow } = useProfile();
   const { playClick, playPowerup, playWin, playLose } = useAudio(profile.audioEnabled);
+  // Looping background music; waits for profile settings so a muted player never hears it.
+  useBackgroundMusic(isLoaded && profile.musicEnabled);
   const mp = useMultiplayer();
 
   // Initialize game logic with seed, audio settings, and custom time limits
@@ -1471,6 +1474,25 @@ export default function Home() {
                     className="sr-only peer"
                     checked={profile.audioEnabled}
                     onChange={(e) => updateProfile({ audioEnabled: e.target.checked })}
+                  />
+                  <div className="w-11 h-6 bg-white/20 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[var(--primary)]"></div>
+                </label>
+              </div>
+
+              <div className="flex items-center justify-between p-4 bg-white/5 rounded-xl border border-white/5">
+                <div className="flex items-center gap-3">
+                  <Music className="text-purple-400" />
+                  <div>
+                    <div className="font-bold">Background Music</div>
+                    <div className="text-xs text-white/50">Ambient synth loop</div>
+                  </div>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="sr-only peer"
+                    checked={profile.musicEnabled}
+                    onChange={(e) => updateProfile({ musicEnabled: e.target.checked })}
                   />
                   <div className="w-11 h-6 bg-white/20 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[var(--primary)]"></div>
                 </label>
