@@ -50,7 +50,9 @@ export default function Home() {
   const [invertMovesRemaining, setInvertMovesRemaining] = useState(0);
   const [allInterferenceUntil, setAllInterferenceUntil] = useState(0);
   const [inputDelayUntil, setInputDelayUntil] = useState(0);
-  const [localCameraEnabled, setLocalCameraEnabled] = useState(false);
+  // The live camera stream (null = camera off). The live-feed panel shows it in its <video>.
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const localCameraEnabled = cameraStream !== null;
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [sabotageCooldownUntil, setSabotageCooldownUntil] = useState(0);
   const [activeShield, setActiveShield] = useState(false);
@@ -58,7 +60,9 @@ export default function Home() {
   const [frozenUntil, setFrozenUntil] = useState(0);
   const [powerupCooldown, setPowerupCooldown] = useState(0);
   const [nowMs, setNowMs] = useState(0);
-  const autoCameraStartedRef = useRef(false);
+  // The match the camera was last auto-started for, so it starts once per match
+  // and stays off if the player turns it off.
+  const autoCameraMatchRef = useRef<string | null>(null);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -224,10 +228,10 @@ export default function Home() {
   }, [isMultiplayer, mp.isLiveCaptureEnabled, sendVideoFrame, localCameraEnabled]);
 
   const startCamera = async () => {
+    if (localStreamRef.current) return; // already on
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
         setCameraError("Camera is not supported in this browser.");
-        setLocalCameraEnabled(false);
         return;
       }
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -235,15 +239,10 @@ export default function Home() {
         audio: false
       });
       localStreamRef.current = stream;
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = stream;
-        await localVideoRef.current.play();
-      }
       setCameraError(null);
-      setLocalCameraEnabled(true);
+      setCameraStream(stream);
     } catch {
       setCameraError("Camera permission denied or unavailable.");
-      setLocalCameraEnabled(false);
     }
   };
 
@@ -252,18 +251,16 @@ export default function Home() {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
     }
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = null;
-    }
-    setLocalCameraEnabled(false);
-    autoCameraStartedRef.current = false;
+    setCameraStream(null);
   };
 
   useEffect(() => {
-    if (screen !== "Play" || !isMultiplayer || !mp.isLiveCaptureEnabled || localCameraEnabled || autoCameraStartedRef.current) return;
-    autoCameraStartedRef.current = true;
+    // Turn the camera on once at the start of each live-capture match.
+    if (screen !== "Play" || !isMultiplayer || !mp.isLiveCaptureEnabled || !matchKey) return;
+    if (autoCameraMatchRef.current === matchKey) return;
+    autoCameraMatchRef.current = matchKey;
     startCamera();
-  }, [screen, isMultiplayer, mp.isLiveCaptureEnabled, localCameraEnabled]);
+  }, [screen, isMultiplayer, mp.isLiveCaptureEnabled, matchKey]);
 
   useEffect(() => {
     return () => {
@@ -584,7 +581,7 @@ export default function Home() {
                   <div className="w-full xl:w-72 shrink-0 flex flex-col gap-4 animate-slide-up" style={{ animationDelay: '0.1s' }}>
                     {mp.isLiveCaptureEnabled && (
                       <LiveFeedPanel
-                        localCameraEnabled={localCameraEnabled}
+                        stream={cameraStream}
                         localVideoRef={localVideoRef}
                         captureCanvasRef={captureCanvasRef}
                         opponentFrameDataUrl={mp.opponentFrameDataUrl}
