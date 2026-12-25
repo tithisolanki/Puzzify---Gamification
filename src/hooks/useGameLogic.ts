@@ -104,12 +104,27 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
     }
   }, [level, customTimeLimit]);
 
-  // The interval only counts seconds; the time-limit check runs in an effect below,
-  // so it always sees current state instead of the values from the first render.
+  // Seconds elapsed and the current limit live in refs, so the interval callback
+  // always sees current values instead of the ones from the render that started it.
+  const elapsedRef = useRef(0);
+  const timeLimitRef = useRef(0);
+  useEffect(() => {
+    timeLimitRef.current = getTimeLimit();
+  }, [getTimeLimit]);
+
   const startTimer = useCallback(() => {
     if (timerRef.current) clearInterval(timerRef.current);
     timerRef.current = setInterval(() => {
-      setTimer((prev) => prev + 1);
+      elapsedRef.current += 1;
+      setTimer(elapsedRef.current);
+      const limit = timeLimitRef.current;
+      if (limit > 0 && elapsedRef.current >= limit) {
+        // Out of time: a loss.
+        if (timerRef.current) clearInterval(timerRef.current);
+        setIsPlaying(false);
+        setIsGameOver(true);
+        setIsWin(false);
+      }
     }, 1000);
   }, []);
 
@@ -170,6 +185,8 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
     setMoves(0);
     setMatches(0);
     setTimer(0);
+    elapsedRef.current = 0;
+    timeLimitRef.current = getTimeLimit();
     setScore(0);
     setCombo(0);
     setFocusMeter(0);
@@ -183,9 +200,9 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
     setIsPlaying(true);
     lockRef.current = false;
     startTimer();
-  }, [getGridConfig, initialSeed, startTimer]);
+  }, [getGridConfig, getTimeLimit, initialSeed, startTimer]);
 
-  const useHint = useCallback(() => {
+  const showHint = useCallback(() => {
     // Smart Hint: Briefly pulse edge/corner tiles that are not matched yet
     const { cols, size } = getGridConfig();
     const rows = size / cols;
@@ -208,45 +225,28 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
   }, [getGridConfig]);
 
   useEffect(() => {
-    // Only init automatically if we're not in multiplayer waiting for a seed.
-    // If initialSeed is given, or if we are just playing solo (no room context in page.tsx)
-    // Actually, let's just let page.tsx call initGame manually or we let this run.
+    // Start a fresh puzzle whenever the seed, level or time limit changes
+    // (e.g. a multiplayer match arrives). This resets state and starts the timer,
+    // which is the kind of external sync effects are for.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     initGame();
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [initialSeed, initGame]);
 
-  const endGame = useCallback((won: boolean) => {
+  // Called from the click handler that placed the last tile, with that move's numbers.
+  const finishWin = (scoreSoFar: number, movesSoFar: number) => {
     setIsPlaying(false);
     setIsGameOver(true);
-    setIsWin(won);
+    setIsWin(true);
     if (timerRef.current) clearInterval(timerRef.current);
 
-    if (won) {
-      const timeLimit = getTimeLimit();
-      const timeBonus = timeLimit > 0 ? Math.max(0, timeLimit - timer) * 10 : 0;
-      const finalScore = score + timeBonus - (moves * 2) + (level === "Hard" ? 500 : 250);
-      setScore(Math.max(10, finalScore));
-    }
-  }, [getTimeLimit, timer, score, moves, level]);
-
-  // Time limit: checked after each tick, with current state.
-  useEffect(() => {
-    if (!isPlaying || isGameOver) return;
-    const limit = getTimeLimit();
-    if (limit > 0 && timer >= limit) {
-      endGame(false);
-    }
-  }, [timer, isPlaying, isGameOver, getTimeLimit, endGame]);
-
-  // Win: checked after tiles and score have been committed, so the final score is correct.
-  useEffect(() => {
-    if (!isPlaying || isGameOver || tiles.length === 0) return;
-    if (tiles.every(t => t.isMatched)) {
-      endGame(true);
-    }
-  }, [tiles, isPlaying, isGameOver, endGame]);
+    const timeLimit = getTimeLimit();
+    const timeBonus = timeLimit > 0 ? Math.max(0, timeLimit - elapsedRef.current) * 10 : 0;
+    const finalScore = scoreSoFar + timeBonus - (movesSoFar * 2) + (level === "Hard" ? 500 : 250);
+    setScore(Math.max(10, finalScore));
+  };
 
   // Swap two tiles by id and mark any that landed home. Pure: no side effects.
   const swapTiles = (current: TileData[], firstId: string, secondId: string) => {
@@ -325,7 +325,8 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
       const newCombo = combo + newMatchesFound;
       setCombo(newCombo);
       setMaxCombo(prev => Math.max(prev, newCombo));
-      setScore(s => s + (50 * newMatchesFound) + (newCombo * 10));
+      const matchScore = (50 * newMatchesFound) + (newCombo * 10);
+      setScore(s => s + matchScore);
 
       const newFocus = Math.min(100, focusMeter + (newMatchesFound * 20));
       setFocusMeter(newFocus);
@@ -352,7 +353,11 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
       // Clear attack queue so it can be sent again.
       setTimeout(() => setOutgoingAttack(null), 100);
 
-      setMatches(updated.filter(t => t.isMatched).length);
+      const totalMatched = updated.filter(t => t.isMatched).length;
+      setMatches(totalMatched);
+      if (totalMatched === updated.length) {
+        finishWin(score + matchScore, moves + 1);
+      }
     } else {
       vibrate(100);
       playError();
@@ -393,8 +398,13 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
     if (result.newMatchesFound > 0) {
       vibrate([30, 50, 30]);
       playMatch();
-      setScore(s => s + (50 * result.newMatchesFound));
-      setMatches(result.updated.filter(t => t.isMatched).length);
+      const matchScore = 50 * result.newMatchesFound;
+      setScore(s => s + matchScore);
+      const totalMatched = result.updated.filter(t => t.isMatched).length;
+      setMatches(totalMatched);
+      if (totalMatched === result.updated.length) {
+        finishWin(score + matchScore, moves);
+      }
     }
     if (selectedId === t1.id || selectedId === t2.id) setSelectedId(null);
     tilesRef.current = result.updated;
@@ -424,7 +434,7 @@ export function useGameLogic(level: LevelType, initialSeed?: number | null, audi
     initGame,
     pauseTimer,
     resumeTimer,
-    useHint,
+    showHint,
     timeLimit: getTimeLimit(),
     imageUrl,
     getGridConfig,

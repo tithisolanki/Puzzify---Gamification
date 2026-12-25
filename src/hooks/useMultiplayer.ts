@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { io, Socket } from "socket.io-client";
-import { LevelType } from "./useGameLogic";
+import type { LevelType, TileData } from "./useGameLogic";
 
 export type InterferenceType = "blur" | "shake" | "delay" | "glitch";
 export type GameMode = "normal" | "fog" | "solver_saboteur";
@@ -34,6 +34,20 @@ export type SabotagePayload = {
     burstMs?: number;
   } | null;
 };
+
+export type PlayerProfile = {
+  gamerName: string;
+  photoDataUrl?: string;
+};
+
+// Incoming in-game events the page can subscribe to.
+export type GameEventMap = {
+  sabotage: SabotagePayload;
+  powerup: PowerupPayload;
+  interference: InterferencePayload;
+};
+type GameEventName = keyof GameEventMap;
+type GameEventHandler<K extends GameEventName> = (payload: GameEventMap[K]) => void;
 
 export type RoomSettings = {
   difficulty: LevelType;
@@ -71,8 +85,13 @@ export function useMultiplayer() {
   const [activeInterference, setActiveInterference] = useState<InterferencePayload | null>(null);
   const [activeSabotage, setActiveSabotage] = useState<SabotagePayload | null>(null);
   const [activePowerupAction, setActivePowerupAction] = useState<PowerupPayload | null>(null);
-  const [opponentProfile, setOpponentProfile] = useState<{ gamerName: string; photoDataUrl?: string } | null>(null);
-  const [opponentTileSnapshot, setOpponentTileSnapshot] = useState<any[] | null>(null);
+  const [opponentProfile, setOpponentProfile] = useState<PlayerProfile | null>(null);
+  const [opponentTileSnapshot, setOpponentTileSnapshot] = useState<TileData[] | null>(null);
+  const listenersRef = useRef<{ [K in GameEventName]: Set<GameEventHandler<K>> }>({
+    sabotage: new Set(),
+    powerup: new Set(),
+    interference: new Set(),
+  });
   const [opponentFrameDataUrl, setOpponentFrameDataUrl] = useState<string | null>(null);
   const [opponentWon, setOpponentWon] = useState(false);
   const [opponentLeft, setOpponentLeft] = useState(false);
@@ -116,7 +135,7 @@ export function useMultiplayer() {
       mode?: GameMode;
       roles?: Record<string, PlayerRole>;
       liveCaptureEnabled?: boolean;
-      opponentProfile?: { gamerName: string; photoDataUrl?: string };
+      opponentProfile?: PlayerProfile;
     }) => {
       setIsWaiting(false);
       // Fresh match: clear results left over from a previous round or lobby.
@@ -157,7 +176,7 @@ export function useMultiplayer() {
       setOpponentProfile(null);
     });
 
-    socket.on("room_joined_success", (data: { code: string; settings: RoomSettings; hostProfile?: any }) => {
+    socket.on("room_joined_success", (data: { code: string; settings: RoomSettings; hostProfile?: PlayerProfile | null }) => {
       setRoomCode(data.code);
       setRoomSettings(data.settings);
       setActiveMode(data.settings.mode);
@@ -175,7 +194,7 @@ export function useMultiplayer() {
       setRoomCode(null);
     });
 
-    socket.on("guest_joined", (data?: { guestProfile?: any }) => {
+    socket.on("guest_joined", (data?: { guestProfile?: PlayerProfile | null }) => {
       setOpponentJoined(true);
       if (data?.guestProfile) {
         setOpponentProfile(data.guestProfile);
@@ -194,7 +213,7 @@ export function useMultiplayer() {
     });
 
     // --- IN GAME ---
-    socket.on("opponent_progress", (data: { progress: number; matchedIndices: number[]; status?: string; tileSnapshot?: any[] | null }) => {
+    socket.on("opponent_progress", (data: { progress: number; matchedIndices: number[]; status?: string; tileSnapshot?: TileData[] | null }) => {
       setOpponentProgress(data.progress);
       setOpponentMatchedIndices(data.matchedIndices || []);
       setOpponentStatus(data.status || "Opponent is solving...");
@@ -203,17 +222,20 @@ export function useMultiplayer() {
 
     socket.on("receive_interference", (payload: InterferencePayload) => {
       setActiveInterference(payload);
+      listenersRef.current.interference.forEach((h) => h(payload));
       // Automatically clear interference based on payload.
       setTimeout(() => setActiveInterference(null), payload.durationMs || 2500);
     });
 
     socket.on("receive_sabotage_action", (payload: SabotagePayload) => {
       setActiveSabotage(payload);
+      listenersRef.current.sabotage.forEach((h) => h(payload));
       setTimeout(() => setActiveSabotage(null), payload.payload?.durationMs || 3000);
     });
 
     socket.on("receive_powerup_action", (payload: PowerupPayload) => {
       setActivePowerupAction(payload);
+      listenersRef.current.powerup.forEach((h) => h(payload));
       setTimeout(() => setActivePowerupAction(null), payload.payload?.durationMs || 3000);
     });
 
@@ -281,7 +303,7 @@ export function useMultiplayer() {
     setJoinError(null);
   };
 
-  const joinMatchmaking = useCallback((level: LevelType | "Random", profile?: any) => {
+  const joinMatchmaking = useCallback((level: LevelType | "Random", profile?: PlayerProfile) => {
     if (socket) {
       resetState();
       socket.emit("join_matchmaking", { level, profile });
@@ -295,14 +317,14 @@ export function useMultiplayer() {
     }
   }, [socket]);
 
-  const createPrivateRoom = useCallback((profile?: any) => {
+  const createPrivateRoom = useCallback((profile?: PlayerProfile) => {
     if (socket) {
       resetState();
       socket.emit("create_private_room", { profile });
     }
   }, [socket]);
 
-  const joinPrivateRoom = useCallback((code: string, profile?: any) => {
+  const joinPrivateRoom = useCallback((code: string, profile?: PlayerProfile) => {
     if (socket) {
       resetState();
       socket.emit("join_private_room", { code: code.toUpperCase(), profile });
@@ -322,7 +344,7 @@ export function useMultiplayer() {
   }, [socket, roomCode, isHost, opponentJoined]);
 
   // In-Game Actions
-  const sendProgress = useCallback((progress: number, matchedIndices: number[], status?: string, tileSnapshot?: any[] | null) => {
+  const sendProgress = useCallback((progress: number, matchedIndices: number[], status?: string, tileSnapshot?: TileData[] | null) => {
     if (socket && room) {
       socket.emit("progress_update", { room, progress, matchedIndices, status, tileSnapshot });
     }
@@ -357,6 +379,15 @@ export function useMultiplayer() {
       socket.emit("game_won", { room });
     }
   }, [socket, room]);
+
+  // Run `handler` each time an in-game event of this kind arrives. Returns an unsubscribe function.
+  const subscribe = useCallback(<K extends GameEventName>(name: K, handler: GameEventHandler<K>) => {
+    const set = listenersRef.current[name] as Set<GameEventHandler<K>>;
+    set.add(handler);
+    return () => {
+      set.delete(handler);
+    };
+  }, []);
 
   const notifyLoss = useCallback(() => {
     if (socket && room) {
@@ -409,6 +440,7 @@ export function useMultiplayer() {
     sendPowerupAction,
     sendVideoFrame,
     notifyWin,
-    notifyLoss
+    notifyLoss,
+    subscribe
   };
 }

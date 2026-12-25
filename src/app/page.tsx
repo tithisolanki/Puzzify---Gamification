@@ -9,7 +9,7 @@ import { LevelType, TileData, useGameLogic } from "@/hooks/useGameLogic";
 import { useProfile } from "@/hooks/useProfile";
 import { GameMode, useMultiplayer } from "@/hooks/useMultiplayer";
 import { useAudio } from "@/hooks/useAudio";
-import { Settings, ShoppingCart, User, Crown, Activity, EyeOff, Volume2, Star, Target, Lightbulb, Users, ShieldAlert, Zap, Pause, ArrowLeft, BookOpen, Map, Hash, DoorOpen, Globe, Camera, CameraOff, Shield, Snowflake, Wand2, Gift, Gamepad2 } from "lucide-react";
+import { Settings, ShoppingCart, User, Crown, Activity, EyeOff, Volume2, Target, Lightbulb, Users, ShieldAlert, Zap, Pause, ArrowLeft, BookOpen, Map, Hash, DoorOpen, Globe, Camera, CameraOff, Shield, Snowflake, Wand2, Gift, Gamepad2 } from "lucide-react";
 import { SpinWheel, type WheelSegment } from "@/components/SpinWheel";
 
 // Coins paid for a win (doubled in multiplayer).
@@ -62,7 +62,6 @@ export default function Home() {
   const [spinVisualRotation, setSpinVisualRotation] = useState(0);
   const [isSpinning, setIsSpinning] = useState(false);
   const [nowMs, setNowMs] = useState(0);
-  const [gameOverSoundPlayed, setGameOverSoundPlayed] = useState(false);
   const autoCameraStartedRef = useRef(false);
 
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -72,7 +71,7 @@ export default function Home() {
   const hasNotifiedWinRef = useRef(false);
   const [lastWinReward, setLastWinReward] = useState(0);
 
-  const { profile, updateProfile, recordGame, isLoaded, addCoins, spendCoins, addPowerup, usePowerup, canSpin, markSpinNow } = useProfile();
+  const { profile, updateProfile, recordGame, isLoaded, addCoins, spendCoins, addPowerup, consumePowerup, canSpin, markSpinNow } = useProfile();
   const { playClick, playPowerup, playWin, playLose } = useAudio(profile.audioEnabled);
   const mp = useMultiplayer();
 
@@ -83,7 +82,7 @@ export default function Home() {
 
   // Derived metrics
   const accuracy = game.totalSwaps > 0 ? Math.round((game.matches / game.totalSwaps) * 100) : 0;
-  const isFrozen = Date.now() < frozenUntil;
+  const isFrozen = nowMs < frozenUntil;
   const canSolve = (!isMultiplayer || mp.activeMode !== "solver_saboteur" || mp.myRole === "solver") && !isFrozen;
   const isInverted = invertMovesRemaining > 0;
   const currentMillis = nowMs;
@@ -103,21 +102,37 @@ export default function Home() {
   // Final Score logic
   const cognitiveScore = Math.max(0, game.score + (accuracy * 10) + (game.maxCombo * 50));
 
-  useEffect(() => {
-    // If waiting finishes and we get a room via matchmaking or private start
-    if ((screen === "Matchmaking" || screen === "RoomLobby") && mp.room && mp.seed) {
-      setScreen("Play");
-    }
-  }, [screen, mp.room, mp.seed]);
+  // Follow multiplayer state changes by adjusting state during render
+  // (https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes).
+  const matchKey = mp.room && mp.seed !== null ? `${mp.room}:${mp.seed}` : null;
+  const [seenMatchKey, setSeenMatchKey] = useState<string | null>(null);
+  const [seenRoomCode, setSeenRoomCode] = useState<string | null>(null);
+  const [seenMoves, setSeenMoves] = useState(0);
 
-  useEffect(() => {
-    // Transition to Room Lobby when successfully created/joined
-    if (mp.roomCode) {
-      setScreen("RoomLobby");
+  if (mp.roomCode !== seenRoomCode) {
+    // Room created or joined: go to the lobby
+    setSeenRoomCode(mp.roomCode);
+    if (mp.roomCode) setScreen("RoomLobby");
+  }
+  if (matchKey !== seenMatchKey) {
+    // A match started (public matchmaking or private room): go to the game
+    setSeenMatchKey(matchKey);
+    if (matchKey && (screen === "Matchmaking" || screen === "RoomLobby")) setScreen("Play");
+  }
+  if (game.moves !== seenMoves) {
+    // Each move uses up one turn of the "lock tile" and "invert controls" sabotages
+    setSeenMoves(game.moves);
+    if (canSolve && game.moves > 0) {
+      if (lockedTileMovesRemaining > 0) {
+        const next = lockedTileMovesRemaining - 1;
+        setLockedTileMovesRemaining(next);
+        if (next === 0) setLockedTileId(null);
+      }
+      if (invertMovesRemaining > 0) setInvertMovesRemaining(invertMovesRemaining - 1);
     }
-  }, [mp.roomCode]);
+  }
 
-  const { sendProgress, sendInterference, notifyWin, notifyLoss } = mp;
+  const { sendProgress, sendInterference, sendVideoFrame, notifyWin, notifyLoss } = mp;
   // In Solver vs Saboteur the saboteur has no puzzle of their own: their result is decided by the solver.
   const isSaboteur = isMultiplayer && mp.activeMode === "solver_saboteur" && mp.myRole === "saboteur";
 
@@ -148,50 +163,48 @@ export default function Home() {
   }, [game.outgoingAttack, isMultiplayer, sendInterference, mp.activeMode]);
 
   useEffect(() => {
-    setNowMs(Date.now());
     const interval = setInterval(() => setNowMs(Date.now()), 200);
     return () => clearInterval(interval);
   }, []);
 
+  const { subscribe } = mp;
+  const activeShieldRef = useRef(false);
   useEffect(() => {
-    if (!isMultiplayer || !mp.activeSabotage) return;
-    const { actionType, payload } = mp.activeSabotage;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
+    activeShieldRef.current = activeShield;
+  }, [activeShield]);
+
+  useEffect(() => subscribe("sabotage", ({ actionType, payload }) => {
     if (actionType === "lock_tile" && payload?.tileId) {
       setLockedTileId(payload.tileId);
       setLockedTileMovesRemaining(payload.movesCount || 3);
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (actionType === "fake_highlight") {
       setFakeHighlightIds(payload?.tileIds || []);
       setTimeout(() => setFakeHighlightIds([]), payload?.durationMs || 1800);
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (actionType === "invert_controls") {
       setInvertMovesRemaining(1);
       setAllInterferenceUntil(Date.now() + (payload?.burstMs || 2400));
     }
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (actionType === "input_delay") {
       setInputDelayUntil(Date.now() + (payload?.durationMs || 1800));
     }
-  }, [isMultiplayer, mp.activeSabotage]);
+  }), [subscribe]);
 
-  useEffect(() => {
-    if (!isMultiplayer || !mp.activePowerupAction) return;
-    const { actionType, payload } = mp.activePowerupAction;
+  useEffect(() => subscribe("powerup", ({ actionType, payload }) => {
     if (actionType === "freeze") {
       setFrozenUntil(Date.now() + (payload?.durationMs || 5000));
     }
-  }, [isMultiplayer, mp.activePowerupAction]);
+  }), [subscribe]);
 
-  useEffect(() => {
-    if (mp.activeInterference && activeShield) {
-      setActiveShield(false);
-      setShieldAbsorbing(true);
-      setTimeout(() => setShieldAbsorbing(false), 1500);
-    }
-  }, [mp.activeInterference, activeShield]);
+  useEffect(() => subscribe("interference", () => {
+    // An active shield absorbs one incoming attack.
+    if (!activeShieldRef.current) return;
+    activeShieldRef.current = false;
+    setActiveShield(false);
+    setShieldAbsorbing(true);
+    setTimeout(() => setShieldAbsorbing(false), 1500);
+  }), [subscribe]);
 
   useEffect(() => {
     if (!isMultiplayer || !mp.isLiveCaptureEnabled || !localCameraEnabled) return;
@@ -207,35 +220,53 @@ export default function Home() {
       canvas.height = 126;
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
       const frameData = canvas.toDataURL("image/jpeg", 0.55);
-      mp.sendVideoFrame(frameData);
+      sendVideoFrame(frameData);
     }, 700);
 
     return () => clearInterval(interval);
-  }, [isMultiplayer, mp.isLiveCaptureEnabled, mp.sendVideoFrame, localCameraEnabled]);
+  }, [isMultiplayer, mp.isLiveCaptureEnabled, sendVideoFrame, localCameraEnabled]);
+
+  const startCamera = async () => {
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setCameraError("Camera is not supported in this browser.");
+        setLocalCameraEnabled(false);
+        return;
+      }
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 320, height: 180, frameRate: { ideal: 15, max: 24 } },
+        audio: false
+      });
+      localStreamRef.current = stream;
+      if (localVideoRef.current) {
+        localVideoRef.current.srcObject = stream;
+        await localVideoRef.current.play();
+      }
+      setCameraError(null);
+      setLocalCameraEnabled(true);
+    } catch {
+      setCameraError("Camera permission denied or unavailable.");
+      setLocalCameraEnabled(false);
+    }
+  };
+
+  const stopCamera = () => {
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (localVideoRef.current) {
+      localVideoRef.current.srcObject = null;
+    }
+    setLocalCameraEnabled(false);
+    autoCameraStartedRef.current = false;
+  };
 
   useEffect(() => {
     if (screen !== "Play" || !isMultiplayer || !mp.isLiveCaptureEnabled || localCameraEnabled || autoCameraStartedRef.current) return;
     autoCameraStartedRef.current = true;
     startCamera();
   }, [screen, isMultiplayer, mp.isLiveCaptureEnabled, localCameraEnabled]);
-
-  useEffect(() => {
-    if (!canSolve) return;
-    if (game.moves <= 0) return;
-    if (lockedTileMovesRemaining > 0) {
-      setLockedTileMovesRemaining((prev) => {
-        const next = Math.max(0, prev - 1);
-        if (next === 0) {
-          setLockedTileId(null);
-        }
-        return next;
-      });
-    }
-    if (invertMovesRemaining > 0) {
-      setInvertMovesRemaining((prev) => Math.max(0, prev - 1));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [game.moves]);
 
   useEffect(() => {
     return () => {
@@ -281,9 +312,9 @@ export default function Home() {
     recordGame(gameLevel, cognitiveScore, didWinMatch, mode);
     const reward = didWinMatch ? WIN_COIN_REWARD[gameLevel] * (isMultiplayer ? 2 : 1) : 0;
     if (reward > 0) addCoins(reward);
-    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLastWinReward(reward);
-  }, [screen, isMatchOver, didWinMatch, isMultiplayer, gameLevel, cognitiveScore, recordGame, addCoins, mp.activeMode]);
+    if (didWinMatch) playWin(); else playLose();
+  }, [screen, isMatchOver, didWinMatch, isMultiplayer, gameLevel, cognitiveScore, recordGame, addCoins, mp.activeMode, playWin, playLose]);
 
   if (!isLoaded) return <div className="min-h-screen bg-[var(--background)] flex items-center justify-center text-white">Loading...</div>;
 
@@ -357,30 +388,6 @@ export default function Home() {
     }, 3600);
   };
 
-  const startCamera = async () => {
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        setCameraError("Camera is not supported in this browser.");
-        setLocalCameraEnabled(false);
-        return;
-      }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 320, height: 180, frameRate: { ideal: 15, max: 24 } },
-        audio: false
-      });
-      localStreamRef.current = stream;
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = stream;
-        await localVideoRef.current.play();
-      }
-      setCameraError(null);
-      setLocalCameraEnabled(true);
-    } catch {
-      setCameraError("Camera permission denied or unavailable.");
-      setLocalCameraEnabled(false);
-    }
-  };
-
   const handlePhotoUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
@@ -403,18 +410,6 @@ export default function Home() {
     img.onerror = () => URL.revokeObjectURL(objectUrl);
     img.src = objectUrl;
     event.target.value = "";
-  };
-
-  const stopCamera = () => {
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach((t) => t.stop());
-      localStreamRef.current = null;
-    }
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = null;
-    }
-    setLocalCameraEnabled(false);
-    autoCameraStartedRef.current = false;
   };
 
   const handleBoardTileClick = (id: string) => {
@@ -443,7 +438,7 @@ export default function Home() {
         game.handleSwap(id);
       }
     };
-    if (Date.now() < inputDelayUntil) {
+    if (nowMs < inputDelayUntil) {
       setTimeout(clickAction, 180);
       return;
     }
@@ -668,7 +663,7 @@ export default function Home() {
                     <select
                       className="bg-black/50 text-white font-black outline-none cursor-pointer rounded-lg px-3 py-1 border border-white/20"
                       value={matchmakingDifficulty}
-                      onChange={(e) => setMatchmakingDifficulty(e.target.value as any)}
+                      onChange={(e) => setMatchmakingDifficulty(e.target.value as LevelType | "Random")}
                     >
                       <option className="bg-gray-900" value="Random">🎲 Random</option>
                       <option className="bg-gray-900" value="Easy">Easy</option>
@@ -798,7 +793,7 @@ export default function Home() {
                       <select
                         className="bg-transparent text-white font-black outline-none cursor-pointer"
                         value={mp.roomSettings.difficulty}
-                        onChange={(e) => mp.updateRoomSettings({ difficulty: e.target.value as any })}
+                        onChange={(e) => mp.updateRoomSettings({ difficulty: e.target.value as LevelType })}
                       >
                         <option className="bg-gray-900" value="Easy">Easy</option>
                         <option className="bg-gray-900" value="Medium">Medium</option>
@@ -966,7 +961,7 @@ export default function Home() {
 
                 {showHeatmap && (
                   <div className="w-full aspect-square relative mb-6 rounded-2xl overflow-hidden border border-white/20">
-                    <img src={game.imageUrl} className="absolute inset-0 w-full h-full object-cover opacity-30 grayscale" />
+                    <img src={game.imageUrl} alt="" className="absolute inset-0 w-full h-full object-cover opacity-30 grayscale" />
                     <HeatmapOverlay cols={game.getGridConfig().cols} size={game.getGridConfig().size} clickFrequencies={game.clickFrequencies} />
                   </div>
                 )}
@@ -1047,11 +1042,11 @@ export default function Home() {
 
                   <div className="w-full flex justify-between mb-2">
                     <div className="flex gap-2">
-                      <button onClick={() => { playClick(); game.useHint(); }} disabled={!canSolve} className="p-2 glass-panel hover:bg-white/20 rounded-full transition-all flex items-center gap-2 text-sm font-bold disabled:opacity-50">
+                      <button onClick={() => { playClick(); game.showHint(); }} disabled={!canSolve} className="p-2 glass-panel hover:bg-white/20 rounded-full transition-all flex items-center gap-2 text-sm font-bold disabled:opacity-50">
                         <Lightbulb size={16} className="text-yellow-400" /> Smart Hint
                       </button>
                       {isMultiplayer && mp.isLiveCaptureEnabled && (
-                        <button onClick={() => { playClick(); localCameraEnabled ? stopCamera() : startCamera(); }} className="p-2 glass-panel hover:bg-white/20 rounded-full transition-all flex items-center gap-2 text-sm font-bold">
+                        <button onClick={() => { playClick(); if (localCameraEnabled) { stopCamera(); } else { startCamera(); } }} className="p-2 glass-panel hover:bg-white/20 rounded-full transition-all flex items-center gap-2 text-sm font-bold">
                           {localCameraEnabled ? <CameraOff size={16} className="text-red-400" /> : <Camera size={16} className="text-[var(--primary)]" />}
                         </button>
                       )}
@@ -1109,7 +1104,7 @@ export default function Home() {
                       <div className="text-white/50 text-xs font-bold uppercase tracking-wider mb-3 text-center w-full">Powerups</div>
                       <div className="flex gap-4 justify-center relative z-10">
                         <button onClick={() => {
-                          if (!usePowerup("shield")) return;
+                          if (!consumePowerup("shield")) return;
                           playClick();
                           playPowerup("shield");
                           setActiveShield(true);
@@ -1119,7 +1114,7 @@ export default function Home() {
                           <span className="absolute -top-2 -right-2 text-[10px] rounded-full bg-black/80 px-1.5 py-0.5 border border-white/20">{profile.inventory.shield}</span>
                         </button>
                         <button onClick={() => {
-                          if (!usePowerup("freeze")) return;
+                          if (!consumePowerup("freeze")) return;
                           playClick();
                           playPowerup("freeze");
                           mp.sendPowerupAction({ actionType: "freeze", payload: { durationMs: 4000 } });
@@ -1129,7 +1124,7 @@ export default function Home() {
                           <span className="absolute -top-2 -right-2 text-[10px] rounded-full bg-black/80 px-1.5 py-0.5 border border-white/20">{profile.inventory.freeze}</span>
                         </button>
                         <button onClick={() => {
-                          if (!usePowerup("autoMatch")) return;
+                          if (!consumePowerup("autoMatch")) return;
                           if (!game.autoMatch()) {
                             // Nothing to place right now: give the powerup back.
                             addPowerup("autoMatch", 1);

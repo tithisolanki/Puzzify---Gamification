@@ -121,7 +121,7 @@ export function useProfile() {
   }, [commit]);
 
   // Returns true only if one was actually available and has now been used.
-  const usePowerup = useCallback((type: keyof ProfileData["inventory"]): boolean => {
+  const consumePowerup = useCallback((type: keyof ProfileData["inventory"]): boolean => {
     const prev = profileRef.current;
     if (prev.inventory[type] <= 0) return false;
     commit({
@@ -175,7 +175,7 @@ export function useProfile() {
     spendCoins,
     updateInventory,
     addPowerup,
-    usePowerup,
+    consumePowerup,
     canSpin,
     markSpinNow,
     recordGame,

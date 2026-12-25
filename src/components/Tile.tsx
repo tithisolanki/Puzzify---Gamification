@@ -1,7 +1,7 @@
 "use client";
 
 import { Check } from "lucide-react";
-import { useState, useEffect } from "react";
+import { useState } from "react";
 
 interface TileProps {
   id: string;
