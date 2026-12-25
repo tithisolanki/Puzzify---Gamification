@@ -1484,7 +1484,7 @@ export default function Home() {
                   <Music className="text-purple-400" />
                   <div>
                     <div className="font-bold">Background Music</div>
-                    <div className="text-xs text-white/50">Ambient synth loop</div>
+                    <div className="text-xs text-white/50">&ldquo;Game Music&rdquo; by vaitsez</div>
                   </div>
                 </div>
                 <label className="relative inline-flex items-center cursor-pointer">
