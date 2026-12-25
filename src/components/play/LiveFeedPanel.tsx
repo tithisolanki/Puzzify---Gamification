@@ -1,16 +1,28 @@
 "use client";
 
-import type { RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import { Camera, CameraOff } from "lucide-react";
 
 type LiveFeedPanelProps = {
-  localCameraEnabled: boolean;
+  stream: MediaStream | null;
   localVideoRef: RefObject<HTMLVideoElement | null>;
   captureCanvasRef: RefObject<HTMLCanvasElement | null>;
   opponentFrameDataUrl: string | null;
 };
 
-export function LiveFeedPanel({ localCameraEnabled, localVideoRef, captureCanvasRef, opponentFrameDataUrl }: LiveFeedPanelProps) {
+export function LiveFeedPanel({ stream, localVideoRef, captureCanvasRef, opponentFrameDataUrl }: LiveFeedPanelProps) {
+  // Show the camera in the <video> once both exist. (The video element only renders
+  // while there is a stream, so the stream cannot be attached before this.)
+  useEffect(() => {
+    const video = localVideoRef.current;
+    if (!video || !stream) return;
+    video.srcObject = stream;
+    video.play().catch(() => {});
+    return () => {
+      video.srcObject = null;
+    };
+  }, [stream, localVideoRef]);
+
   return (
     <div className="glass-panel rounded-2xl p-4 flex flex-col gap-4 shadow-[0_0_30px_rgba(0,240,255,0.1)] neon-border">
       <div className="text-white/50 text-xs font-bold uppercase tracking-wider text-center w-full flex justify-between items-center">
@@ -19,7 +31,7 @@ export function LiveFeedPanel({ localCameraEnabled, localVideoRef, captureCanvas
       </div>
       <div className="flex flex-row xl:flex-col gap-4 justify-center">
         <div className="relative w-32 h-24 xl:w-full xl:h-36 bg-black/80 rounded-xl overflow-hidden border border-[var(--primary)]/50">
-          {localCameraEnabled ? (
+          {stream ? (
             <video ref={localVideoRef} autoPlay muted playsInline className="w-full h-full object-cover" />
           ) : (
             <div className="w-full h-full flex flex-col items-center justify-center text-[10px] text-white/60 px-2 text-center">

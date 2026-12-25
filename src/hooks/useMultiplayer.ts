@@ -145,6 +145,7 @@ export function useMultiplayer() {
       setOpponentProgress(0);
       setOpponentMatchedIndices([]);
       setOpponentStatus("Opponent is solving...");
+      setOpponentFrameDataUrl(null);
       setRoom(data.room);
       setSeed(data.seed);
       setActualLevel(data.level);
