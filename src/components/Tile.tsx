@@ -13,11 +13,12 @@ interface TileProps {
   isSelected: boolean;
   isMatched: boolean;
   isError: boolean;
+  isHint?: boolean;
   onClick: (id: string) => void;
   colorBlindMode?: boolean;
 }
 
-export function Tile({ id, bgPositionX, bgPositionY, imageUrl, cols, rows, isSelected, isMatched, isError, onClick, colorBlindMode }: TileProps) {
+export function Tile({ id, bgPositionX, bgPositionY, imageUrl, cols, rows, isSelected, isMatched, isError, isHint, onClick, colorBlindMode }: TileProps) {
   const [ripple, setRipple] = useState(false);
 
   const handleClick = () => {
@@ -31,6 +32,7 @@ export function Tile({ id, bgPositionX, bgPositionY, imageUrl, cols, rows, isSel
       className={`relative w-full aspect-square cursor-pointer transition-all duration-500 ease-in-out 
         ${isSelected ? 'scale-95 shadow-[0_0_30px_rgba(255,77,157,1)] z-20' : ''} 
         ${isError ? 'shake-error' : ''} 
+        ${isHint && !isMatched ? 'animate-pulse ring-2 ring-yellow-300 shadow-[0_0_20px_rgba(253,224,71,0.8)]' : ''} 
         ${isMatched ? 'animate-pulse-glow z-10 pointer-events-none' : 'hover:-translate-y-1 hover:shadow-[0_16px_30px_rgba(0,0,0,0.45)] hover:z-30'}`}
       onClick={handleClick}
       style={{

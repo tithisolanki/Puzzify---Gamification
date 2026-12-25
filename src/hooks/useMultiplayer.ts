@@ -42,6 +42,15 @@ export type RoomSettings = {
   liveCaptureEnabled: boolean;
 };
 
+// Where the Socket.IO server lives. Set NEXT_PUBLIC_SOCKET_URL when hosting
+// (e.g. https://puzzify-server.onrender.com). Locally it falls back to port 3001
+// on the same host, using https if the page itself is on https.
+function getSocketUrl() {
+  const configured = process.env.NEXT_PUBLIC_SOCKET_URL;
+  if (configured) return configured;
+  return `${window.location.protocol}//${window.location.hostname}:3001`;
+}
+
 export function useMultiplayer() {
   const [socket, setSocket] = useState<Socket | null>(null);
 
@@ -66,6 +75,8 @@ export function useMultiplayer() {
   const [opponentTileSnapshot, setOpponentTileSnapshot] = useState<any[] | null>(null);
   const [opponentFrameDataUrl, setOpponentFrameDataUrl] = useState<string | null>(null);
   const [opponentWon, setOpponentWon] = useState(false);
+  const [opponentLeft, setOpponentLeft] = useState(false);
+  const [opponentLost, setOpponentLost] = useState(false);
 
   // Private Room State
   const [roomCode, setRoomCode] = useState<string | null>(null);
@@ -80,8 +91,8 @@ export function useMultiplayer() {
   const [joinError, setJoinError] = useState<string | null>(null);
 
   useEffect(() => {
-    // Connect to the local Socket.IO server
-    const newSocket = io(`http://${window.location.hostname}:3001`);
+    const newSocket = io(getSocketUrl());
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setSocket(newSocket);
 
     return () => {
@@ -108,6 +119,13 @@ export function useMultiplayer() {
       opponentProfile?: { gamerName: string; photoDataUrl?: string };
     }) => {
       setIsWaiting(false);
+      // Fresh match: clear results left over from a previous round or lobby.
+      setOpponentWon(false);
+      setOpponentLeft(false);
+      setOpponentLost(false);
+      setOpponentProgress(0);
+      setOpponentMatchedIndices([]);
+      setOpponentStatus("Opponent is solving...");
       setRoom(data.room);
       setSeed(data.seed);
       setActualLevel(data.level);
@@ -207,6 +225,15 @@ export function useMultiplayer() {
       setOpponentWon(true);
     });
 
+    socket.on("opponent_lost", () => {
+      setOpponentLost(true);
+    });
+
+    socket.on("opponent_left", () => {
+      setOpponentLeft(true);
+      setOpponentStatus("Opponent disconnected");
+    });
+
     return () => {
       socket.off("waiting_for_opponent");
       socket.off("match_found");
@@ -222,6 +249,8 @@ export function useMultiplayer() {
       socket.off("receive_powerup_action");
       socket.off("receive_video_frame");
       socket.off("opponent_won");
+      socket.off("opponent_left");
+      socket.off("opponent_lost");
     };
   }, [socket]);
 
@@ -244,6 +273,8 @@ export function useMultiplayer() {
     setOpponentTileSnapshot(null);
     setOpponentFrameDataUrl(null);
     setOpponentWon(false);
+    setOpponentLeft(false);
+    setOpponentLost(false);
     setRoomCode(null);
     setIsHost(false);
     setOpponentJoined(false);
@@ -254,6 +285,13 @@ export function useMultiplayer() {
     if (socket) {
       resetState();
       socket.emit("join_matchmaking", { level, profile });
+    }
+  }, [socket]);
+
+  const leaveMatchmaking = useCallback(() => {
+    if (socket) {
+      socket.emit("leave_matchmaking");
+      setIsWaiting(false);
     }
   }, [socket]);
 
@@ -320,6 +358,12 @@ export function useMultiplayer() {
     }
   }, [socket, room]);
 
+  const notifyLoss = useCallback(() => {
+    if (socket && room) {
+      socket.emit("game_lost", { room });
+    }
+  }, [socket, room]);
+
   return {
     // Connection state
     isWaiting,
@@ -349,9 +393,12 @@ export function useMultiplayer() {
     opponentTileSnapshot,
     opponentFrameDataUrl,
     opponentWon,
+    opponentLeft,
+    opponentLost,
 
     // Methods
     joinMatchmaking,
+    leaveMatchmaking,
     createPrivateRoom,
     joinPrivateRoom,
     updateRoomSettings,
@@ -361,6 +408,7 @@ export function useMultiplayer() {
     sendSabotageAction,
     sendPowerupAction,
     sendVideoFrame,
-    notifyWin
+    notifyWin,
+    notifyLoss
   };
 }

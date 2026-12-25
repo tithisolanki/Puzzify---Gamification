@@ -12,6 +12,9 @@ import { useAudio } from "@/hooks/useAudio";
 import { Settings, ShoppingCart, User, Crown, Activity, EyeOff, Volume2, Star, Target, Lightbulb, Users, ShieldAlert, Zap, Pause, ArrowLeft, BookOpen, Map, Hash, DoorOpen, Globe, Camera, CameraOff, Shield, Snowflake, Wand2, Gift, Gamepad2 } from "lucide-react";
 import { SpinWheel, type WheelSegment } from "@/components/SpinWheel";
 
+// Coins paid for a win (doubled in multiplayer).
+const WIN_COIN_REWARD: Record<LevelType, number> = { Easy: 20, Medium: 40, Hard: 60 };
+
 type Screen = "Menu" | "MultiplayerMenu" | "RoomLobby" | "Matchmaking" | "Play" | "Settings" | "Store" | "Profile" | "Manual" | "Rewards";
 const MODE_CARDS: { id: GameMode; title: string; description: string }[] = [
   {
@@ -66,8 +69,10 @@ export default function Home() {
   const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const hasRecordedGameRef = useRef(false);
+  const hasNotifiedWinRef = useRef(false);
+  const [lastWinReward, setLastWinReward] = useState(0);
 
-  const { profile, updateProfile, recordGame, isLoaded, addCoins, addPowerup, usePowerup, canSpin, markSpinNow } = useProfile();
+  const { profile, updateProfile, recordGame, isLoaded, addCoins, spendCoins, addPowerup, usePowerup, canSpin, markSpinNow } = useProfile();
   const { playClick, playPowerup, playWin, playLose } = useAudio(profile.audioEnabled);
   const mp = useMultiplayer();
 
@@ -77,7 +82,6 @@ export default function Home() {
   const game = useGameLogic(gameLevel, isMultiplayer ? mp.seed : null, profile.audioEnabled, isMultiplayer ? mp.customTimeLimit : null);
 
   // Derived metrics
-  const myMatchedIndices = game.tiles.filter(t => t.isMatched).map(t => t.correctIndex);
   const accuracy = game.totalSwaps > 0 ? Math.round((game.matches / game.totalSwaps) * 100) : 0;
   const isFrozen = Date.now() < frozenUntil;
   const canSolve = (!isMultiplayer || mp.activeMode !== "solver_saboteur" || mp.myRole === "solver") && !isFrozen;
@@ -113,16 +117,21 @@ export default function Home() {
     }
   }, [mp.roomCode]);
 
+  const { sendProgress, sendInterference, notifyWin, notifyLoss } = mp;
+  // In Solver vs Saboteur the saboteur has no puzzle of their own: their result is decided by the solver.
+  const isSaboteur = isMultiplayer && mp.activeMode === "solver_saboteur" && mp.myRole === "saboteur";
+
   useEffect(() => {
-    // Sync progress outwards
+    // Sync progress outwards: only when the board actually changes
     if (isMultiplayer && game.isPlaying) {
       const status = mp.activeMode === "solver_saboteur" && mp.myRole === "saboteur"
         ? "Opponent is sabotaging..."
         : "Opponent is solving...";
       const tileSnapshot = mp.activeMode === "solver_saboteur" && mp.myRole === "solver" ? game.tiles : null;
-      mp.sendProgress(game.progressPercentage, myMatchedIndices, status, tileSnapshot);
+      const matchedIndices = game.tiles.filter(t => t.isMatched).map(t => t.correctIndex);
+      sendProgress(game.progressPercentage, matchedIndices, status, tileSnapshot);
     }
-  }, [game.progressPercentage, isMultiplayer, game.isPlaying, mp, myMatchedIndices, mp.activeMode, mp.myRole, game.tiles]);
+  }, [game.progressPercentage, isMultiplayer, game.isPlaying, sendProgress, mp.activeMode, mp.myRole, game.tiles]);
 
   useEffect(() => {
     // Sync attacks outwards
@@ -134,9 +143,9 @@ export default function Home() {
       ) {
         return;
       }
-      mp.sendInterference(game.outgoingAttack);
+      sendInterference(game.outgoingAttack);
     }
-  }, [game.outgoingAttack, isMultiplayer, mp, mp.activeMode]);
+  }, [game.outgoingAttack, isMultiplayer, sendInterference, mp.activeMode]);
 
   useEffect(() => {
     setNowMs(Date.now());
@@ -237,24 +246,44 @@ export default function Home() {
   }, []);
 
   useEffect(() => {
-    // Sync win condition
-    if (isMultiplayer && game.isGameOver && game.matches === game.getGridConfig().size) {
-      mp.notifyWin();
+    // Tell the opponent how our puzzle ended, once per match
+    if (!game.isGameOver) {
+      hasNotifiedWinRef.current = false;
+      return;
     }
-  }, [game.isGameOver, game.matches, game.getGridConfig, isMultiplayer, mp]);
+    if (!isMultiplayer || isSaboteur || hasNotifiedWinRef.current) return;
+    hasNotifiedWinRef.current = true;
+    if (game.isWin) {
+      notifyWin();
+    } else if (mp.activeMode === "solver_saboteur") {
+      notifyLoss();
+    }
+  }, [game.isGameOver, game.isWin, isMultiplayer, isSaboteur, mp.activeMode, notifyWin, notifyLoss]);
+
+  // A match is over when our puzzle ends (solved or out of time), or the opponent won, lost or left.
+  const isMatchOver = isSaboteur
+    ? mp.opponentWon || mp.opponentLost || mp.opponentLeft
+    : game.isGameOver || (isMultiplayer && (mp.opponentWon || mp.opponentLeft));
+  const didWinMatch = isSaboteur
+    ? !mp.opponentWon && (mp.opponentLost || mp.opponentLeft)
+    : game.isWin || (isMultiplayer && mp.opponentLeft && !mp.opponentWon && !game.isGameOver);
 
   useEffect(() => {
-    if (!isMultiplayer) return;
-    if (!(game.isGameOver || mp.opponentWon)) {
+    // Record every finished game (solo and multiplayer) once, and pay coins for a win.
+    if (screen !== "Play") return;
+    if (!isMatchOver) {
       hasRecordedGameRef.current = false;
       return;
     }
     if (hasRecordedGameRef.current) return;
-    const didWin = game.isGameOver && !mp.opponentWon;
-    const mode = isMultiplayer ? mp.activeMode : "solo";
-    recordGame(gameLevel, cognitiveScore, didWin, mode);
     hasRecordedGameRef.current = true;
-  }, [isMultiplayer, game.isGameOver, mp.opponentWon, gameLevel, cognitiveScore, recordGame, mp.activeMode]);
+    const mode = isMultiplayer ? mp.activeMode : "solo";
+    recordGame(gameLevel, cognitiveScore, didWinMatch, mode);
+    const reward = didWinMatch ? WIN_COIN_REWARD[gameLevel] * (isMultiplayer ? 2 : 1) : 0;
+    if (reward > 0) addCoins(reward);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setLastWinReward(reward);
+  }, [screen, isMatchOver, didWinMatch, isMultiplayer, gameLevel, cognitiveScore, recordGame, addCoins, mp.activeMode]);
 
   if (!isLoaded) return <div className="min-h-screen bg-[var(--background)] flex items-center justify-center text-white">Loading...</div>;
 
@@ -355,11 +384,25 @@ export default function Home() {
   const handlePhotoUpload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      updateProfile({ photoDataUrl: String(reader.result || "") });
+    // Shrink to a small square JPEG so it fits in localStorage and in multiplayer messages.
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      const size = 128;
+      const canvas = document.createElement("canvas");
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        const side = Math.min(img.width, img.height);
+        ctx.drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+        updateProfile({ photoDataUrl: canvas.toDataURL("image/jpeg", 0.8) });
+      }
+      URL.revokeObjectURL(objectUrl);
     };
-    reader.readAsDataURL(file);
+    img.onerror = () => URL.revokeObjectURL(objectUrl);
+    img.src = objectUrl;
+    event.target.value = "";
   };
 
   const stopCamera = () => {
@@ -852,26 +895,37 @@ export default function Home() {
             <div className="w-24 h-24 border-4 border-[var(--accent)] border-t-transparent rounded-full animate-spin mb-8 shadow-[0_0_30px_rgba(255,77,157,0.5)]"></div>
             <h2 className="text-3xl font-black mb-2">Finding Opponent...</h2>
             <p className="text-white/50">Pool: <strong className="text-white">{matchmakingDifficulty}</strong></p>
-            <button onClick={() => setScreen("MultiplayerMenu")} className="mt-8 text-white/40 hover:text-white transition-colors">Cancel</button>
+            <button onClick={() => { mp.leaveMatchmaking(); setScreen("MultiplayerMenu"); }} className="mt-8 text-white/40 hover:text-white transition-colors">Cancel</button>
           </div>
         )}
 
         {screen === "Play" && (
           <div className="w-full h-full flex flex-col animate-in fade-in slide-in-from-bottom-8 duration-500">
 
-            {game.isGameOver || mp.opponentWon ? (
+            {isMatchOver ? (
               <div className="text-center bg-black/80 backdrop-blur-2xl p-8 rounded-3xl border border-white/20 shadow-[0_0_50px_rgba(0,0,0,0.5)] max-w-xl mx-auto w-full z-50">
-                {mp.opponentWon && !game.isGameOver ? (
+                {!didWinMatch ? (
                   <>
                     <ShieldAlert size={64} className="mx-auto mb-4 text-red-500 drop-shadow-lg" />
                     <h2 className="text-4xl font-black mb-2 text-red-400">DEFEAT!</h2>
-                    <p className="text-white/60 mb-6">Your opponent completed the puzzle first.</p>
+                    <p className="text-white/60 mb-6">
+                      {isMultiplayer && mp.opponentWon ? "Your opponent completed the puzzle first." : "You ran out of time."}
+                    </p>
                   </>
                 ) : (
                   <>
                     <Crown size={64} className="mx-auto mb-4 text-yellow-400 drop-shadow-lg" />
                     <h2 className="text-4xl font-black mb-2 text-green-400">VICTORY!</h2>
-                    <p className="text-white/60 mb-6">You mastered the spatial puzzle.</p>
+                    <p className="text-white/60 mb-6">
+                      {game.isWin
+                        ? "You mastered the spatial puzzle."
+                        : mp.opponentLost
+                          ? "The solver ran out of time."
+                          : "Your opponent disconnected."}
+                    </p>
+                    {lastWinReward > 0 && (
+                      <p className="text-yellow-400 font-bold -mt-4 mb-6">+{lastWinReward} 🪙</p>
+                    )}
                   </>
                 )}
 
@@ -1076,9 +1130,13 @@ export default function Home() {
                         </button>
                         <button onClick={() => {
                           if (!usePowerup("autoMatch")) return;
+                          if (!game.autoMatch()) {
+                            // Nothing to place right now: give the powerup back.
+                            addPowerup("autoMatch", 1);
+                            return;
+                          }
                           playClick();
                           playPowerup("auto");
-                          game.autoMatch();
                           setPowerupCooldown(Date.now() + 15000);
                         }} disabled={currentMillis < powerupCooldown || profile.inventory.autoMatch <= 0} className="p-3 rounded-xl border bg-white/10 hover:bg-white/20 border-white/20 transition-all disabled:opacity-50 relative group">
                           <Wand2 size={24} className="text-fuchsia-400" />
@@ -1457,9 +1515,8 @@ export default function Home() {
                 <p className="text-white/60 text-sm mb-6 min-h-[60px]">Absorb incoming multiplayer interference.</p>
                 <button
                   onClick={() => {
-                    if (profile.coins < 150) return;
+                    if (!spendCoins(150)) return;
                     playClick();
-                    addCoins(-150);
                     addPowerup("shield", 3);
                   }}
                   className="w-full py-3 rounded-xl bg-white/10 hover:bg-white/20 font-bold flex items-center justify-center gap-2 transition-colors border border-white/10"
@@ -1475,9 +1532,8 @@ export default function Home() {
                 <p className="text-white/60 text-sm mb-6 min-h-[60px]">Get Freeze x2 and Auto-Match x1.</p>
                 <button
                   onClick={() => {
-                    if (profile.coins < 220) return;
+                    if (!spendCoins(220)) return;
                     playClick();
-                    addCoins(-220);
                     addPowerup("freeze", 2);
                     addPowerup("autoMatch", 1);
                   }}
